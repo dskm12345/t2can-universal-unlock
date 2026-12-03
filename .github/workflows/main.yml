@@ -1,0 +1,38 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pull upstream and push
+        env:
+          UPSTREAM: https://github.com/06066060606060/t2can-universal-unlock.git
+        run: |
+          set -e
+          git config user.name "upstream-sync-bot"
+          git config user.email "actions@github.com"
+          git remote add upstream "$UPSTREAM" 2>/dev/null || git remote set-url upstream "$UPSTREAM"
+          git fetch upstream --tags
+          BRANCH=$(git rev-parse --abbrev-ref HEAD)
+          echo "branch: $BRANCH"
+          if git merge --ff-only "upstream/$BRANCH"; then
+            echo "fast-forward ok"
+          else
+            echo "diverged, reset to upstream"
+            git reset --hard "upstream/$BRANCH"
+          fi
+          git push origin "$BRANCH" --follow-tags
+          git push origin --tags
