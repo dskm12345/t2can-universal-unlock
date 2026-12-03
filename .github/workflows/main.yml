@@ -17,7 +17,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Pull upstream and push
+      - name: Sync with upstream
         env:
           UPSTREAM: https://github.com/06066060606060/t2can-universal-unlock.git
         run: |
@@ -28,11 +28,15 @@ jobs:
           git fetch upstream --tags
           BRANCH=$(git rev-parse --abbrev-ref HEAD)
           echo "branch: $BRANCH"
-          if git merge --ff-only "upstream/$BRANCH"; then
-            echo "fast-forward ok"
+          if git merge-base --is-ancestor "upstream/$BRANCH" HEAD; then
+            echo "already up to date with upstream/$BRANCH"
+          elif git rebase "upstream/$BRANCH"; then
+            echo "rebased onto upstream/$BRANCH, keeping local workflow commit"
+            git push --force-with-lease origin "$BRANCH" --follow-tags
           else
-            echo "diverged, reset to upstream"
-            git reset --hard "upstream/$BRANCH"
+            echo "rebase conflict, fallback to merge commit"
+            git rebase --abort || true
+            git merge --no-edit "upstream/$BRANCH"
+            git push origin "$BRANCH" --follow-tags
           fi
-          git push origin "$BRANCH" --follow-tags
           git push origin --tags
