@@ -2,7 +2,7 @@ name: Sync upstream
 
 on:
   schedule:
-    - cron: '0 20 * * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Sync with upstream
+      - name: Sync code and tags with upstream
         env:
           UPSTREAM: https://github.com/06066060606060/t2can-universal-unlock.git
         run: |
@@ -40,3 +40,51 @@ jobs:
             git push origin "$BRANCH" --follow-tags
           fi
           git push origin --tags
+
+      - name: Mirror releases and firmware assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REPO: 06066060606060/t2can-universal-unlock
+          FORK_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$UPSTREAM_REPO/releases?per_page=100" --jq '.[].tag_name' > /tmp/tags.txt
+          while IFS= read -r TAG; do
+            [ -z "$TAG" ] && continue
+            gh api "repos/$UPSTREAM_REPO/releases/tags/$TAG" > /tmp/meta.json
+            title=$(jq -r '.name // .tag_name' /tmp/meta.json)
+            prerelease=$(jq -r '.prerelease' /tmp/meta.json)
+            jq -r '.body // ""' /tmp/meta.json > /tmp/notes.md
+            if [ ! -s /tmp/notes.md ]; then echo "Automated mirror from upstream." > /tmp/notes.md; fi
+            jq -r '.assets[].name' /tmp/meta.json > /tmp/asset_names.txt
+            rm -rf /tmp/up_assets && mkdir -p /tmp/up_assets
+            while IFS= read -r A; do
+              [ -z "$A" ] && continue
+              gh release download "$TAG" -R "$UPSTREAM_REPO" -p "$A" -D /tmp/up_assets
+            done < /tmp/asset_names.txt
+            if gh release view "$TAG" -R "$FORK_REPO" >/dev/null 2>&1; then
+              echo "release $TAG exists; checking assets"
+              gh api "repos/$FORK_REPO/releases/tags/$TAG" | jq -r '.assets[].name' > /tmp/fork_assets.txt
+              while IFS= read -r A; do
+                [ -z "$A" ] && continue
+                if ! grep -Fxq "$A" /tmp/fork_assets.txt; then
+                  echo "uploading missing asset $A"
+                  gh release upload "$TAG" "/tmp/up_assets/$A" -R "$FORK_REPO" --clobber
+                fi
+              done < /tmp/asset_names.txt
+            else
+              echo "creating release $TAG"
+              flags=(--title "$title" --notes-file /tmp/notes.md)
+              if [ "$prerelease" = "true" ]; then flags+=(--prerelease); fi
+              files=()
+              while IFS= read -r A; do
+                [ -z "$A" ] && continue
+                files+=("/tmp/up_assets/$A")
+              done < /tmp/asset_names.txt
+              if [ ${#files[@]} -gt 0 ]; then
+                gh release create "$TAG" "${files[@]}" -R "$FORK_REPO" "${flags[@]}"
+              else
+                gh release create "$TAG" -R "$FORK_REPO" "${flags[@]}"
+              fi
+            fi
+          done < /tmp/tags.txt
